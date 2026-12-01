@@ -1,0 +1,13 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+tests/
+postman/
+site/
+tools/
+requirements-dev.txt
+README.md
+.env
+.env.*
