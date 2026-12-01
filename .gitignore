@@ -6,3 +6,7 @@ __pycache__/
 *.tar
 leaky-layers/
 safe-layers/
+
+# Docker layer extraction outputs
+part1/secrets/leaky-extract/
+part1/secrets/safe-extract/
