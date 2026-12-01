@@ -1,0 +1,30 @@
+{
+  "sent": 200,
+  "successful": 200,
+  "duplicate_tickets": {
+    "132": 2,
+    "129": 2,
+    "106": 3,
+    "103": 2,
+    "150": 3,
+    "127": 2,
+    "161": 2,
+    "119": 2,
+    "141": 2,
+    "115": 2
+  },
+  "missing_tickets": [
+    105, 107, 109, 116, 124, 128,
+    130, 133, 142, 152, 153, 163
+  ],
+  "unexpected_tickets": [],
+  "errors": [],
+  "taken": 200,
+  "missing_names": [],
+  "extra_names": [],
+  "final_next": {
+    "status": 404,
+    "body": "empty"
+  },
+  "passed": false
+}

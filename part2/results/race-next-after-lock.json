@@ -1,0 +1,13 @@
+{
+  "sent": 200,
+  "successful": 200,
+  "duplicate_names": {},
+  "missing_names": [],
+  "extra_names": [],
+  "errors": [],
+  "final_next": {
+    "status": 404,
+    "body": "empty"
+  },
+  "passed": true
+}

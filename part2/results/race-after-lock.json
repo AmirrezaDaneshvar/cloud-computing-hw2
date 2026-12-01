@@ -1,0 +1,16 @@
+{
+  "sent": 200,
+  "successful": 200,
+  "duplicate_tickets": {},
+  "missing_tickets": [],
+  "unexpected_tickets": [],
+  "errors": [],
+  "taken": 200,
+  "missing_names": [],
+  "extra_names": [],
+  "final_next": {
+    "status": 404,
+    "body": "empty"
+  },
+  "passed": true
+}

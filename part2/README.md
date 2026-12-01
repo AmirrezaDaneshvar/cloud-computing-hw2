@@ -62,3 +62,67 @@ python tools/concurrent_join.py --url http://localhost:8000 --drain
 ```
 
 The `--drain` option also checks the names returned by the `/next` endpoint and verifies that the queue is empty afterward.
+
+## Scaled Deployment with Nginx
+
+The queue service can run as three replicas behind an Nginx reverse proxy.
+
+Only the proxy publishes a host port. All app replicas share the named `queue-data` volume.
+
+Start the three app replicas:
+
+```bash
+docker compose up -d --build --scale app=3 app
+```
+
+Start the proxy:
+
+```bash
+docker compose up -d proxy
+```
+
+Check the running containers:
+
+```bash
+docker compose ps
+```
+
+The Nginx access log records the upstream address used for each request:
+
+```bash
+docker compose logs proxy
+```
+
+## Concurrency Tests
+
+The queue uses `fcntl.flock` to protect the complete queue operation in both `join` and `take`.
+
+The lock file is stored separately at `/data/queue.lock`. The `take` operation writes the updated queue to a temporary file and replaces the original file using `os.replace`.
+
+Run 200 concurrent join requests and drain the queue:
+
+```bash
+python3 tools/concurrent_join.py --url http://localhost:8000 --drain
+```
+
+To test concurrent next requests, first fill the empty queue without draining it:
+
+```bash
+python3 tools/concurrent_join.py --url http://localhost:8000
+```
+
+Then run:
+
+```bash
+python3 tools/concurrent_next.py --url http://localhost:8000
+```
+
+## Experiment Results
+
+The `results/` directory contains JSON reports from the concurrency experiments:
+
+- `race-before-lock.json`: Results before adding file locking.
+- `race-after-lock.json`: Results of concurrent joins after adding file locking.
+- `race-next-after-lock.json`: Results of concurrent next requests after adding file locking.
+
+The unlocked experiment demonstrated duplicate and missing ticket numbers. After adding file locking and atomic file replacement, both concurrent join and next experiments passed.
