@@ -1,16 +1,41 @@
-
 """HTTP API for the lab queue."""
 
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app.queue import join, take
 
+def serve(
+    host: str,
+    port: int,
+    data_dir: str,
+    queue_backend: str = "file",
+) -> None:
+    if queue_backend == "file":
+        from app.queue import join, take
 
-def serve(host: str, port: int, data_dir: str) -> None:
-    os.makedirs(data_dir, exist_ok=True)
-    queue_path = os.path.join(data_dir, "queue.txt")
+        os.makedirs(data_dir, exist_ok=True)
+        queue_path = os.path.join(data_dir, "queue.txt")
+
+        def queue_join(name: str) -> int:
+            return join(queue_path, name)
+
+        def queue_take() -> str:
+            return take(queue_path)
+
+        def check_health() -> bool:
+            return True
+
+    elif queue_backend == "postgres":
+        from app.postgres_queue import health, initialize, join, take
+
+        initialize()
+        queue_join = join
+        queue_take = take
+        check_health = health
+
+    else:
+        raise ValueError(f"Unsupported queue backend: {queue_backend}")
 
     class QueueHandler(BaseHTTPRequestHandler):
         def send_text(self, status: int, body: str) -> None:
@@ -23,7 +48,13 @@ def serve(host: str, port: int, data_dir: str) -> None:
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self.send_text(200, "ok")
+                try:
+                    if check_health():
+                        self.send_text(200, "ok")
+                    else:
+                        self.send_text(503, "unhealthy")
+                except Exception:
+                    self.send_text(503, "unhealthy")
             else:
                 self.send_text(404, "not found")
 
@@ -34,18 +65,26 @@ def serve(host: str, port: int, data_dir: str) -> None:
                     payload = self.rfile.read(length)
                     data = json.loads(payload.decode("utf-8"))
 
-                    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+                    if (
+                        not isinstance(data, dict)
+                        or not isinstance(data.get("name"), str)
+                    ):
                         raise TypeError("Invalid name")
 
-                    ticket = join(queue_path, data["name"])
+                    ticket = queue_join(data["name"])
                     self.send_text(200, str(ticket))
 
-                except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                except (
+                    TypeError,
+                    ValueError,
+                    UnicodeDecodeError,
+                    json.JSONDecodeError,
+                ):
                     self.send_text(400, "invalid name")
 
             elif self.path == "/next":
                 try:
-                    name = take(queue_path)
+                    name = queue_take()
                     self.send_text(200, name)
                 except LookupError:
                     self.send_text(404, "empty")
@@ -57,17 +96,16 @@ def serve(host: str, port: int, data_dir: str) -> None:
             print(f"[{self.client_address[0]}] {format % args}")
 
     server = ThreadingHTTPServer((host, port), QueueHandler)
-    print(f"Queue server listening on {host}:{port}")
+    print(f"Queue server listening on {host}:{port} ({queue_backend})")
     server.serve_forever()
 
 
 def main() -> None:
     port = int(os.environ.get("PORT", "8000"))
     data_dir = os.environ.get("DATA_DIR", "/data")
-    serve("0.0.0.0", port, data_dir)
+    queue_backend = os.environ.get("QUEUE_BACKEND", "file")
+    serve("0.0.0.0", port, data_dir, queue_backend)
 
 
 if __name__ == "__main__":
     main()
-
-# Rebuild verification: source code modification.
