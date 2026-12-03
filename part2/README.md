@@ -12,7 +12,7 @@ This project implements a laboratory queue service using Python, Docker, and Doc
 - `compose.yaml`: Docker Compose configuration for the file-based backend.
 - `compose.postgres.yaml`: Docker Compose configuration for the PostgreSQL backend.
 - `Dockerfile.postgres`: Docker image configuration for the PostgreSQL backend.
-- `requirements-postgres.txt`: PostgreSQL driver dependency.
+- `requirements-postgres.txt`: PostgreSQL driver, connection pool, and Prometheus client dependencies.
 
 ## Run Tests
 
@@ -147,7 +147,7 @@ Replace the example password with a strong, unique password. Do not commit `.env
 Build and start PostgreSQL, three application replicas, and the Nginx reverse proxy:
 
 ```bash
-docker compose -f compose.postgres.yaml up -d --build --scale app=3
+docker compose -f compose.postgres.yaml up -d --build
 ```
 
 Check the deployment:
@@ -251,3 +251,215 @@ The `results/` directory contains JSON reports from the file-based concurrency e
 The unlocked experiment demonstrated duplicate and missing ticket numbers. After adding file locking and atomic file replacement, both concurrent join and next experiments passed.
 
 The PostgreSQL concurrency experiments also passed with 200 concurrent requests. The persistence test confirmed that queue entries remain available after recreating the database container.
+## Prometheus Monitoring (Extra Credit 2)
+
+The PostgreSQL deployment includes Prometheus monitoring and PostgreSQL metrics collection through `postgres_exporter`.
+
+### Monitoring Architecture
+
+The monitoring stack contains:
+
+- **Prometheus:** Scrapes application and PostgreSQL metrics every 5 seconds.
+- **Application metrics:** Each of the three application replicas exposes metrics at `/metrics`.
+- **postgres_exporter:** Exposes PostgreSQL server metrics on port `9187`.
+- **Persistent storage:** Prometheus time-series data is stored in the named Docker volume `prometheus-data`.
+
+Each application replica uses a PostgreSQL connection pool to limit database connections and handle concurrent requests.
+
+### Start the Monitoring Stack
+
+Create the environment file if it does not already exist:
+
+```bash
+cp .env.example .env
+```
+
+Start the complete PostgreSQL deployment:
+
+```bash
+docker compose -f compose.postgres.yaml up -d --build
+```
+
+Check the services:
+
+```bash
+docker compose -f compose.postgres.yaml ps
+```
+
+Open the Prometheus interface:
+
+- Prometheus: `http://localhost:9090`
+- Targets: `http://localhost:9090/targets`
+
+The following targets are configured:
+
+- `app1:8000`
+- `app2:8000`
+- `app3:8000`
+- `prometheus:9090`
+- `postgres-exporter:9187`
+
+All targets should report `UP` when the services are healthy.
+
+### Application Metrics
+
+Each application replica exposes the following metrics through `/metrics`:
+
+| Metric | Description |
+|---|---|
+| `http_requests_total` | Total HTTP requests, labeled by method, endpoint, and status. |
+| `http_errors_total` | Total HTTP error responses. |
+| `http_request_duration_seconds` | HTTP request processing duration histogram. |
+| `db_operation_duration_seconds` | Queue backend operation duration histogram. |
+| `queue_length` | Current number of entries in the queue. |
+
+Example:
+
+```bash
+curl http://localhost:8000/metrics
+```
+
+### PostgreSQL Metrics
+
+The PostgreSQL exporter provides database-level metrics, including:
+
+- `pg_up`: Indicates whether the exporter can connect to PostgreSQL.
+- `pg_stat_database_numbackends`: Number of active connections to a database.
+- `pg_stat_database_xact_commit`: Number of committed transactions.
+
+### PromQL Queries
+
+The following queries can be executed in the Prometheus expression browser.
+
+**HTTP request rate:**
+
+```promql
+sum(rate(http_requests_total[1m]))
+```
+
+**Total HTTP errors:**
+
+```promql
+sum(http_errors_total)
+```
+
+**Average HTTP request latency:**
+
+```promql
+sum(rate(http_request_duration_seconds_sum[1m]))
+/
+sum(rate(http_request_duration_seconds_count[1m]))
+```
+
+**95th percentile HTTP request latency:**
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(http_request_duration_seconds_bucket[1m])
+  )
+)
+```
+
+**Current queue length:**
+
+```promql
+max(queue_length)
+```
+
+The `max` aggregation is used because all application replicas report the length of the same shared queue. Summing the values would count the same queue multiple times.
+
+**PostgreSQL availability:**
+
+```promql
+pg_up
+```
+
+**PostgreSQL active connections:**
+
+```promql
+pg_stat_database_numbackends{datname="lab_queue"}
+```
+
+**PostgreSQL committed transactions:**
+
+```promql
+pg_stat_database_xact_commit{datname="lab_queue"}
+```
+
+### Concurrent Load Test
+
+The application was tested with 200 concurrent join requests using three application replicas and the PostgreSQL backend.
+
+Run the test against an empty queue:
+
+```bash
+python tools/concurrent_join.py \
+  --url http://localhost:8000 \
+  --count 200 \
+  --workers 200 \
+  --drain
+```
+
+The test verifies that:
+
+- All 200 requests succeed.
+- No duplicate, missing, or unexpected ticket numbers are generated.
+- All 200 entries are removed successfully.
+- The queue is empty after draining.
+
+A separate test database can be used to avoid modifying persistent queue data during load testing.
+
+### Database Failure and Recovery Test
+
+The monitoring setup was also tested during a PostgreSQL outage.
+
+Stop the database container:
+
+```bash
+docker compose -f compose.postgres.yaml stop db
+```
+
+Check application health:
+
+```bash
+curl -i --max-time 10 http://localhost:8000/health
+```
+
+During the outage:
+
+- The application health endpoint returns HTTP `503`.
+- The `pg_up` metric becomes `0`.
+- Application targets remain available and report `UP`, because the application metrics endpoint remains accessible even when PostgreSQL is unavailable.
+
+Restore PostgreSQL:
+
+```bash
+docker compose -f compose.postgres.yaml start db
+```
+
+Wait until the database is healthy:
+
+```bash
+docker compose -f compose.postgres.yaml ps
+```
+
+Check application health again:
+
+```bash
+curl -i http://localhost:8000/health
+```
+
+After recovery, the health endpoint returns HTTP `200` and `pg_up` returns to `1`.
+
+### Monitoring Experiment Results
+
+The monitoring experiments confirmed that:
+
+- All five Prometheus targets were successfully scraped.
+- Application request, error, latency, and queue metrics were collected.
+- PostgreSQL connection and transaction metrics were available.
+- The connection pool allowed all 200 concurrent join requests to succeed without duplicate tickets or failed requests.
+- Prometheus detected the PostgreSQL outage and the subsequent recovery.
+- Application metrics remained accessible during the database outage.

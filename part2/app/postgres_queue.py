@@ -1,10 +1,31 @@
+
 """Queue implementation backed by PostgreSQL."""
 
 from __future__ import annotations
 
-import psycopg
+
+from psycopg_pool import ConnectionPool
 
 LOCK_KEY = 40231017
+
+_pool: ConnectionPool | None = None
+
+
+def _get_pool() -> ConnectionPool:
+    """Return the shared PostgreSQL connection pool."""
+    global _pool
+
+    if _pool is None:
+        _pool = ConnectionPool(
+            conninfo="",
+            min_size=1,
+            max_size=10,
+            timeout=30,
+            open=False,
+        )
+        _pool.open()
+
+    return _pool
 
 
 def _validate_name(name: str) -> str:
@@ -21,7 +42,7 @@ def _validate_name(name: str) -> str:
 
 def initialize() -> None:
     """Create the queue table if it does not exist."""
-    with psycopg.connect() as connection:
+    with _get_pool().connection() as connection:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS queue_entries (
@@ -34,8 +55,9 @@ def initialize() -> None:
 
 def health() -> bool:
     """Check whether PostgreSQL is reachable."""
-    with psycopg.connect() as connection:
+    with _get_pool().connection() as connection:
         connection.execute("SELECT 1")
+
     return True
 
 
@@ -43,7 +65,7 @@ def join(name: str) -> int:
     """Add one person and return the current queue position."""
     clean_name = _validate_name(name)
 
-    with psycopg.connect() as connection:
+    with _get_pool().connection() as connection:
         connection.execute(
             "SELECT pg_advisory_xact_lock(%s)",
             (LOCK_KEY,),
@@ -65,7 +87,7 @@ def join(name: str) -> int:
 
 def take() -> str:
     """Remove and return the first person in the queue."""
-    with psycopg.connect() as connection:
+    with _get_pool().connection() as connection:
         connection.execute(
             "SELECT pg_advisory_xact_lock(%s)",
             (LOCK_KEY,),
@@ -89,3 +111,13 @@ def take() -> str:
         )
 
         return row[1]
+
+
+def length() -> int:
+    """Return the current number of people in the queue."""
+    with _get_pool().connection() as connection:
+        result = connection.execute(
+            "SELECT COUNT(*) FROM queue_entries"
+        ).fetchone()
+
+        return result[0]

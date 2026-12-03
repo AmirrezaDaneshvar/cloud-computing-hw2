@@ -84,3 +84,18 @@ def take(path: str | Path) -> str:
             return first_name
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+def length(path: str | Path) -> int:
+    """Return the current number of people in the queue."""
+    queue_path = Path(path)
+    lock_path = queue_path.parent / "queue.lock"
+
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+
+        try:
+            if not queue_path.exists():
+                return 0
+
+            return len(queue_path.read_text(encoding="utf-8").splitlines())
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
