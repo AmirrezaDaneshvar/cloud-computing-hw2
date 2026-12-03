@@ -35,12 +35,12 @@ def serve(host: str, port: int, data_dir: str) -> None:
                     data = json.loads(payload.decode("utf-8"))
 
                     if not isinstance(data, dict) or not isinstance(data.get("name"), str):
-                        raise ValueError("Invalid name")
+                        raise TypeError("Invalid name")
 
                     ticket = join(queue_path, data["name"])
                     self.send_text(200, str(ticket))
 
-                except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
                     self.send_text(400, "invalid name")
 
             elif self.path == "/next":

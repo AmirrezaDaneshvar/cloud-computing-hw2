@@ -1,0 +1,76 @@
+name: Manual Pages Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag of the version to deploy"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy Selected Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
+    steps:
+      - name: Checkout selected tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Validate selected tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+            echo "Invalid Git tag name." >&2
+            exit 1
+          fi
+
+          if ! git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}" >/dev/null; then
+            echo "The requested Git tag does not exist." >&2
+            exit 1
+          fi
+
+          TAG_SHA="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          CHECKOUT_SHA="$(git rev-parse HEAD)"
+
+          if [ "$TAG_SHA" != "$CHECKOUT_SHA" ]; then
+            echo "The checked out commit does not match the requested tag." >&2
+            exit 1
+          fi
+
+          echo "Deploying $RELEASE_TAG ($TAG_SHA)"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Insert selected version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          sed -i "s/__VERSION__/${RELEASE_TAG}/g" part2/site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,184 @@
+name: CI/CD
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install development dependencies
+        run: python -m pip install -r part2/requirements-dev.txt
+
+      - name: Run Ruff
+        working-directory: part2
+        run: ruff check app/
+
+      - name: Run Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: part2/Dockerfile
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: part2
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        working-directory: part2
+        run: pytest
+
+  build:
+    name: Build
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build queue image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./part2
+          file: ./part2/Dockerfile
+          tags: lab-queue:ci
+          push: false
+
+  tag:
+    name: Create Git Tag
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create or reuse release tag
+        id: release
+        shell: bash
+        run: |
+          COMMIT_DATE="$(git show -s --format=%cs "$GITHUB_SHA" | tr -d '-')"
+          SHORT_SHA="$(git rev-parse --short=7 "$GITHUB_SHA")"
+          VERSION="v${COMMIT_DATE}-${SHORT_SHA}"
+
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            EXISTING_SHA="$(git rev-parse "$VERSION^{}")"
+            if [ "$EXISTING_SHA" != "$GITHUB_SHA" ]; then
+              echo "The release tag already points to another commit." >&2
+              exit 1
+            fi
+            echo "Reusing existing tag: $VERSION"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$VERSION" "$GITHUB_SHA" -m "Release $VERSION for commit $GITHUB_SHA"
+            git push origin "$VERSION"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  push:
+    name: Push Image to GHCR
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push queue image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./part2
+          file: ./part2/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/amirrezadaneshvar/lab-queue:${{ needs.tag.outputs.version }}
+            ghcr.io/amirrezadaneshvar/lab-queue:latest
+
+  pages:
+    name: Deploy GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Insert release version
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          sed -i "s/__VERSION__/${VERSION}/g" part2/site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
